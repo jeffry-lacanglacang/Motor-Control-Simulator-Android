@@ -331,6 +331,7 @@ svg { display: block; vertical-align: middle; }
 .text-white { color: #ffffff; }
 .text-xs { font-size: 0.75rem; line-height: 1rem; }
 .top-3 { top: 0.75rem; }
+.touch-none { touch-action: none; -ms-touch-action: none; }
 .top-\[44px\] { top: 44px; }
 .top-\[46px\] { top: 46px; }
 .tracking-tight { letter-spacing: -0.025em; }
@@ -581,6 +582,8 @@ svg { display: block; vertical-align: middle; }
         .z-50 { z-index: 50; }
         button { cursor: pointer; font-family: inherit; touch-action: manipulation; }
         header { -webkit-overflow-scrolling: touch; touch-action: pan-x; }
+        #canvas-wrapper { overscroll-behavior: none; touch-action: none; }
+        #cad-canvas { touch-action: none; -ms-touch-action: none; -webkit-user-drag: none; }
 
         input, textarea, select {
             user-select: text;
@@ -1699,6 +1702,8 @@ const state = {
     },
     history: [],
     historyIndex: -1,
+    currentWorkspaceId: null,
+    currentWorkspaceName: '',
     drawingWire: null,
     draggingComp: null,
     draggingWire: null,
@@ -6429,12 +6434,14 @@ function setTool(toolName) {
 }
 
 function zoomAtScreenPoint(factor, sx, sy) {
+    if (!Number.isFinite(factor) || factor <= 0) return;
     const newZoom = Math.min(3.0, Math.max(0.3, state.view.zoom * factor));
     const actualFactor = newZoom / state.view.zoom;
     state.view.x = sx - (sx - state.view.x) * actualFactor;
     state.view.y = sy - (sy - state.view.y) * actualFactor;
     state.view.zoom = newZoom;
-    document.getElementById('zoom-level-label').textContent = `${Math.round(newZoom * 100)}%`;
+    const zoomLbl = document.getElementById('zoom-level-label');
+    if (zoomLbl) zoomLbl.textContent = `${Math.round(newZoom * 100)}%`;
     render();
 }
 
@@ -6447,7 +6454,8 @@ function fitSchematicToScreen() {
 
     if (state.components.length === 0 && state.wires.length === 0) {
         state.view = { x: 80, y: 60, zoom: 1.0 };
-        document.getElementById('zoom-level-label').textContent = '100%';
+        const zoomLbl = document.getElementById('zoom-level-label');
+        if (zoomLbl) zoomLbl.textContent = '100%';
         render();
         return;
     }
@@ -6470,11 +6478,14 @@ function fitSchematicToScreen() {
 
     const bw = Math.max(200, maxX - minX);
     const bh = Math.max(200, maxY - minY);
-    const zoom = Math.min(1.3, Math.max(0.35, Math.min((vw - 80) / bw, (vh - 80) / bh)));
+    const availW = Math.max(80, vw - 80);
+    const availH = Math.max(80, vh - 80);
+    const zoom = Math.min(1.3, Math.max(0.35, Math.min(availW / bw, availH / bh)));
     state.view.zoom = zoom;
     state.view.x = (vw - bw * zoom) / 2 - minX * zoom;
     state.view.y = (vh - bh * zoom) / 2 - minY * zoom;
-    document.getElementById('zoom-level-label').textContent = `${Math.round(zoom * 100)}%`;
+    const zoomLbl = document.getElementById('zoom-level-label');
+    if (zoomLbl) zoomLbl.textContent = `${Math.round(zoom * 100)}%`;
     render();
 }
 
@@ -6648,6 +6659,11 @@ function setupCanvasInteractions() {
                 suppressNextContextMenu = true;
             }
             return;
+        }
+        if (e.pointerType === 'mouse' && state.activePointers.size > 0) {
+            for (const pid of Array.from(state.activePointers.keys())) {
+                if (pid !== e.pointerId) state.activePointers.delete(pid);
+            }
         }
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
         state.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -7083,13 +7099,16 @@ function setupCanvasInteractions() {
             const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
             const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
             const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-            const scale = dist / state.pinchState.initialDist;
-            const newZoom = Math.min(3.0, Math.max(0.3, state.pinchState.initialZoom * scale));
+            if (dist >= 5) {
+                const scale = dist / state.pinchState.initialDist;
+                const newZoom = Math.min(3.0, Math.max(0.3, state.pinchState.initialZoom * scale));
 
-            state.view.zoom = newZoom;
-            state.view.x = midX - state.pinchState.worldMidX * newZoom;
-            state.view.y = midY - state.pinchState.worldMidY * newZoom;
-            document.getElementById('zoom-level-label').textContent = `${Math.round(newZoom * 100)}%`;
+                state.view.zoom = newZoom;
+                state.view.x = midX - state.pinchState.worldMidX * newZoom;
+                state.view.y = midY - state.pinchState.worldMidY * newZoom;
+                const zoomLbl = document.getElementById('zoom-level-label');
+                if (zoomLbl) zoomLbl.textContent = `${Math.round(newZoom * 100)}%`;
+            }
             render();
             return;
         }
@@ -7385,6 +7404,22 @@ function setupCanvasInteractions() {
     canvas.addEventListener('pointerup', handlePointerRelease);
     canvas.addEventListener('pointercancel', handlePointerRelease);
 
+    const resetStuckPointers = () => {
+        clearLongPressTimers();
+        state.activePointers.clear();
+        state.pinchState = null;
+        state.panning = null;
+        state.draggingComp = null;
+        state.draggingWire = null;
+        state.marqueeSelection = null;
+        canvas.style.cursor = '';
+    };
+    window.addEventListener('blur', resetStuckPointers);
+    window.addEventListener('pagehide', resetStuckPointers);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) resetStuckPointers();
+    });
+
     canvas.addEventListener('dblclick', (e) => {
         if (e.button !== 0) return;
         // Ignore synthetic dblclick fired by rapid taps while wiring on touch/Android
@@ -7426,7 +7461,10 @@ function setupCanvasInteractions() {
         const rect = canvas.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
+        let rawDelta = e.deltaY;
+        if (e.deltaMode === 1) rawDelta *= 16;
+        else if (e.deltaMode === 2) rawDelta *= 400;
+        const clampedDelta = Math.max(-120, Math.min(120, rawDelta));
         const factor = Math.abs(clampedDelta) < 40
             ? Math.exp(-clampedDelta * 0.004)
             : (clampedDelta < 0 ? 1.12 : 0.89);
@@ -8175,13 +8213,15 @@ window.addEventListener('load', () => {
 
     document.getElementById('btn-zoom-in').addEventListener('click', () => {
         const canvas = document.getElementById('cad-canvas');
-        const dpr = window.devicePixelRatio || 1;
-        zoomAtScreenPoint(1.2, (canvas.width / dpr) / 2, (canvas.height / dpr) / 2);
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        zoomAtScreenPoint(1.2, rect.width / 2, rect.height / 2);
     });
     document.getElementById('btn-zoom-out').addEventListener('click', () => {
         const canvas = document.getElementById('cad-canvas');
-        const dpr = window.devicePixelRatio || 1;
-        zoomAtScreenPoint(0.83, (canvas.width / dpr) / 2, (canvas.height / dpr) / 2);
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        zoomAtScreenPoint(0.83, rect.width / 2, rect.height / 2);
     });
 
     document.getElementById('btn-sound-toggle').addEventListener('click', () => {
@@ -8775,7 +8815,7 @@ window.addEventListener('load', () => {
             }
         }
 
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+        if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
 
         if (e.code === 'Space') {
             state.spacePressed = true;
